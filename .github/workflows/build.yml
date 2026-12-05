@@ -7,26 +7,34 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - name: Установить Android SDK 34
+      - name: Подготовить Android SDK
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+            curl -fsSL -o /tmp/ct.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/ct.zip -d /tmp/ct
+            mv /tmp/ct/cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          fi
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0"
+      - name: Подготовить Gradle
+        run: |
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q /tmp/gradle.zip -d "$HOME"
+          echo "$HOME/gradle-8.9/bin" >> "$GITHUB_PATH"
       - name: Файлы проекта (Gradle)
         run: |
-          mkdir -p proj
-          cd proj
-          mkdir -p  app app/src/main
-          cat > settings.gradle <<'__EOF__'
+          mkdir -p proj/app/src/main
+          cat > proj/settings.gradle <<'__EOF__'
           pluginManagement {
               repositories {
                   google()
@@ -43,15 +51,15 @@ jobs:
           rootProject.name = 'Raspisanie'
           include ':app'
           __EOF__
-          cat > build.gradle <<'__EOF__'
+          cat > proj/build.gradle <<'__EOF__'
           plugins {
               id 'com.android.application' version '8.5.2' apply false
           }
           __EOF__
-          cat > gradle.properties <<'__EOF__'
+          cat > proj/gradle.properties <<'__EOF__'
           org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
           __EOF__
-          cat > app/build.gradle <<'__EOF__'
+          cat > proj/app/build.gradle <<'__EOF__'
           plugins {
               id 'com.android.application'
           }
@@ -74,7 +82,7 @@ jobs:
               }
           }
           __EOF__
-          cat > app/src/main/AndroidManifest.xml <<'__EOF__'
+          cat > proj/app/src/main/AndroidManifest.xml <<'__EOF__'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <application
@@ -90,6 +98,7 @@ jobs:
                   <receiver android:name=".ScheduleWidget" android:exported="true">
                       <intent-filter>
                           <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                          <action android:name="kz.raspisanie.TICK" />
                       </intent-filter>
                       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
                   </receiver>
@@ -98,17 +107,14 @@ jobs:
           __EOF__
       - name: Файлы проекта (код)
         run: |
-          mkdir -p proj
-          cd proj
-          mkdir -p app/src/main/java/kz/raspisanie
-          cat > app/src/main/java/kz/raspisanie/Schedule.java <<'__EOF__'
+          mkdir -p proj/app/src/main/java/kz/raspisanie
+          cat > proj/app/src/main/java/kz/raspisanie/Schedule.java <<'__EOF__'
           package kz.raspisanie;
 
           import java.util.ArrayList;
           import java.util.Calendar;
           import java.util.List;
 
-          /** Расписание 1 смены и вся логика «что сейчас / что дальше». */
           final class Schedule {
 
               static final class Lesson {
@@ -128,21 +134,19 @@ jobs:
               static final class State {
                   Lesson next, cur, after;
                   List<Lesson> day;
-                  int[] dots;      // 0 - впереди, 1 - прошёл, 2 - идёт или следующий
-                  boolean same;    // следующий урок сегодня
+                  int[] dots;
+                  boolean same;
                   String sub, curName, curSub, aftName, aftSub;
               }
 
-              // ===== ЗВОНКИ 1 СМЕНЫ (если время изменится, правь здесь) =====
               static final String[] T_MON = {"08:00-08:20", "08:25-09:05", "09:15-09:55", "10:05-10:45",
                       "10:50-11:30", "11:35-12:15", "12:20-13:00", "13:05-13:45"};
               static final String[] T_DAY = {"08:00-08:40", "08:45-09:25", "09:35-10:15", "10:25-11:05",
                       "11:10-11:50", "11:55-12:35", "12:40-13:20"};
 
-              // ===== УРОКИ: {предмет, кабинет, учитель}; индекс 1 = понедельник ... 5 = пятница =====
               static final String[][][] D = {
                   {},
-                  { // понедельник
+                  {
                       {"ch", "401", ""},
                       {"eng", "302/507", "Адильханова БО, Мавлимжанова ГК"},
                       {"alg", "401", "Амангельді СС"},
@@ -151,7 +155,7 @@ jobs:
                       {"phys", "502", "Умралина МД"},
                       {"pe", "спортзал", "Ажмуратов НБ"}
                   },
-                  { // вторник
+                  {
                       {"kaz", "418/515", "Донбаева ЖЕ, Оразбаева НК"},
                       {"inf", "408/416", "Толепергенова ДД, Мурсәлім БО"},
                       {"eng", "509", "Адильханова БО"},
@@ -159,14 +163,14 @@ jobs:
                       {"wh", "510", "Акболатова АС"},
                       {"geom", "401", "Амангельді СС"}
                   },
-                  { // среда
+                  {
                       {"geo", "512", "Даулетжан КК"},
                       {"phys", "422", "Умралина МД"},
                       {"eng", "515/307", "Адильханова БО, Мавлимжанова ГК"},
                       {"kaz", "418/515", "Донбаева ЖЕ, Оразбаева НК"},
                       {"alg", "401", "Амангельді СС"}
                   },
-                  { // четверг
+                  {
                       {"hk", "311", "Акболатова АС"},
                       {"inf", "408/416", "Толепергенова ДД, Мурсәлім БО"},
                       {"law", "509", "Ешенгалиев АТ"},
@@ -175,7 +179,7 @@ jobs:
                       {"geom", "401", "Амангельді СС"},
                       {"alg", "401", "Амангельді СС"}
                   },
-                  { // пятница
+                  {
                       {"rlit", "312", "Бурумбаева ЛР"},
                       {"geo", "512", "Даулетжан КК"},
                       {"alg", "401", "Амангельді СС"},
@@ -222,6 +226,7 @@ jobs:
               }
 
               static String room(String r) {
+                  if (r == null || r.isEmpty()) return "";
                   return Character.isDigit(r.charAt(0)) ? "каб. " + r : r;
               }
 
@@ -229,7 +234,8 @@ jobs:
                   String[] t = day == 1 ? T_MON : T_DAY;
                   String[][] d = D[day];
                   List<Lesson> out = new ArrayList<Lesson>();
-                  for (int i = 0; i < d.length; i++) {
+                  int count = Math.min(d.length, t.length);
+                  for (int i = 0; i < count; i++) {
                       String[] p = t[i].split("-");
                       out.add(new Lesson(subj(d[i][0]), d[i][1], d[i][2], mm(p[0]), mm(p[1])));
                   }
@@ -237,7 +243,7 @@ jobs:
               }
 
               static State at(Calendar c) {
-                  int day = c.get(Calendar.DAY_OF_WEEK) - 1;   // 0 = воскресенье
+                  int day = c.get(Calendar.DAY_OF_WEEK) - 1;
                   double m = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE) + c.get(Calendar.SECOND) / 60.0;
                   boolean school = day >= 1 && day <= 5;
                   List<Lesson> list = school ? lessons(day) : new ArrayList<Lesson>();
@@ -258,17 +264,17 @@ jobs:
                       while ((day + off) % 7 < 1 || (day + off) % 7 > 5) off++;
                       int nd = (day + off) % 7;
                       st.day = lessons(nd);
-                      st.next = st.day.get(0);
+                      st.next = st.day.isEmpty() ? null : st.day.get(0);
                       st.after = st.day.size() > 1 ? st.day.get(1) : null;
                       st.sub = off == 1 ? "завтра" : ON[nd];
                   }
                   if (st.cur != null) {
                       st.curName = st.cur.emoji + " " + st.cur.name;
                       st.curSub = "до " + fm(st.cur.e) + " · " + room(st.cur.room);
-                  } else if (st.same && m >= list.get(0).s) {
+                  } else if (st.same && !list.isEmpty() && m >= list.get(0).s) {
                       st.curName = "☕ Перемена";
                       st.curSub = "до " + fm(st.next.s);
-                  } else if (st.same) {
+                  } else if (st.same && !list.isEmpty()) {
                       st.curName = "⏳ Уроки не начались";
                       st.curSub = "начало в " + fm(list.get(0).s);
                   } else {
@@ -292,7 +298,7 @@ jobs:
               }
           }
           __EOF__
-          cat > app/src/main/java/kz/raspisanie/ScheduleWidget.java <<'__EOF__'
+          cat > proj/app/src/main/java/kz/raspisanie/ScheduleWidget.java <<'__EOF__'
           package kz.raspisanie;
 
           import android.app.AlarmManager;
@@ -314,539 +320,4 @@ jobs:
               @Override
               public void onUpdate(Context c, AppWidgetManager m, int[] ids) {
                   refresh(c);
-              }
 
-              @Override
-              public void onReceive(Context c, Intent i) {
-                  super.onReceive(c, i);
-                  if (TICK.equals(i.getAction())) refresh(c);
-              }
-
-              @Override
-              public void onDisabled(Context c) {
-                  ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE)).cancel(tickIntent(c));
-              }
-
-              static PendingIntent tickIntent(Context c) {
-                  Intent i = new Intent(c, ScheduleWidget.class).setAction(TICK);
-                  return PendingIntent.getBroadcast(c, 1, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-              }
-
-              /** Обновляет все виджеты и заводит будильник на начало следующей минуты. */
-              static void refresh(Context c) {
-                  AppWidgetManager m = AppWidgetManager.getInstance(c);
-                  int[] ids = m.getAppWidgetIds(new ComponentName(c, ScheduleWidget.class));
-                  if (ids.length == 0) return;
-                  RemoteViews v = build(c);
-                  for (int id : ids) m.updateAppWidget(id, v);
-                  long now = System.currentTimeMillis();
-                  ((AlarmManager) c.getSystemService(Context.ALARM_SERVICE))
-                          .set(AlarmManager.RTC, now - now % 60000 + 60500, tickIntent(c));
-              }
-
-              static RemoteViews build(Context c) {
-                  Schedule.State s = Schedule.at(Calendar.getInstance());
-                  RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget);
-                  v.setTextViewText(R.id.emoji, s.next.emoji);
-                  v.setTextViewText(R.id.name, s.next.name);
-                  v.setTextViewText(R.id.room, Schedule.room(s.next.room));
-                  v.setTextViewText(R.id.time, Schedule.fm(s.next.s) + " – " + Schedule.fm(s.next.e));
-                  v.setTextViewText(R.id.sub, s.sub);
-                  v.setTextViewText(R.id.cur_name, s.curName);
-                  v.setTextViewText(R.id.cur_sub, s.curSub);
-                  v.setTextViewText(R.id.aft_name, s.aftName);
-                  v.setTextViewText(R.id.aft_sub, s.aftSub);
-                  for (int i = 0; i < DOTS.length; i++) {
-                      if (i < s.dots.length) {
-                          v.setViewVisibility(DOTS[i], View.VISIBLE);
-                          v.setImageViewResource(DOTS[i], s.dots[i] == 2 ? R.drawable.dot_active
-                                  : s.dots[i] == 1 ? R.drawable.dot_done : R.drawable.dot_idle);
-                      } else {
-                          v.setViewVisibility(DOTS[i], View.GONE);
-                      }
-                  }
-                  PendingIntent open = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class),
-                          PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                  v.setOnClickPendingIntent(R.id.root, open);
-                  return v;
-              }
-          }
-          __EOF__
-          cat > app/src/main/java/kz/raspisanie/MainActivity.java <<'__EOF__'
-          package kz.raspisanie;
-
-          import android.app.Activity;
-          import android.appwidget.AppWidgetManager;
-          import android.content.ComponentName;
-          import android.graphics.Color;
-          import android.os.Bundle;
-          import android.webkit.WebView;
-          import android.widget.Button;
-          import android.widget.LinearLayout;
-          import android.widget.Toast;
-
-          public class MainActivity extends Activity {
-              @Override
-              protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setBackgroundColor(Color.BLACK);
-
-                  WebView web = new WebView(this);
-                  web.setBackgroundColor(Color.BLACK);
-                  web.getSettings().setJavaScriptEnabled(true);
-                  web.loadUrl("file:///android_asset/schedule.html");
-                  root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-                  Button add = new Button(this);
-                  add.setText("Добавить виджет на экран");
-                  add.setOnClickListener(v -> {
-                      AppWidgetManager m = AppWidgetManager.getInstance(this);
-                      if (m.isRequestPinAppWidgetSupported()) {
-                          m.requestPinAppWidget(new ComponentName(this, ScheduleWidget.class), null, null);
-                      } else {
-                          Toast.makeText(this, "Долгое нажатие на рабочем столе, затем Виджеты, затем Расписание",
-                                  Toast.LENGTH_LONG).show();
-                      }
-                  });
-                  root.addView(add, new LinearLayout.LayoutParams(-1, -2));
-                  setContentView(root);
-              }
-          }
-          __EOF__
-      - name: Файлы проекта (виджет и иконка)
-        run: |
-          mkdir -p proj
-          cd proj
-          mkdir -p app/src/main/res/drawable app/src/main/res/layout app/src/main/res/mipmap-anydpi app/src/main/res/xml
-          cat > app/src/main/res/drawable/dot_active.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#F7D890" />
-              <corners android:radius="3dp" />
-              <size android:height="6dp" android:width="18dp" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/dot_done.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-              <solid android:color="#FFFFFF" />
-              <size android:height="6dp" android:width="6dp" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/dot_idle.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-              <solid android:color="#66FFFFFF" />
-              <size android:height="6dp" android:width="6dp" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/ic_bg.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:angle="315" android:endColor="#63401C" android:startColor="#C08A43" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/ic_fg.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp"
-              android:height="108dp"
-              android:viewportWidth="108"
-              android:viewportHeight="108">
-              <path
-                  android:fillColor="#00000000"
-                  android:pathData="M74,54a20,20 0 1,1 -40,0a20,20 0 1,1 40,0z"
-                  android:strokeColor="#FFFFFF"
-                  android:strokeWidth="4" />
-              <path
-                  android:fillColor="#00000000"
-                  android:pathData="M54,42L54,54L62,60"
-                  android:strokeColor="#FFFFFF"
-                  android:strokeLineCap="round"
-                  android:strokeLineJoin="round"
-                  android:strokeWidth="4" />
-          </vector>
-          __EOF__
-          cat > app/src/main/res/drawable/panel_bg.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#2BFFFFFF" />
-              <corners android:radius="16dp" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/pill_bg.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#40000000" />
-              <corners android:radius="8dp" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/tile_bg.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <solid android:color="#33FFFFFF" />
-              <corners android:radius="10dp" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/drawable/widget_bg.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient android:angle="315" android:endColor="#63401C" android:startColor="#B07A35" />
-              <corners android:radius="26dp" />
-              <stroke android:width="1dp" android:color="#66FFE2A5" />
-          </shape>
-          __EOF__
-          cat > app/src/main/res/layout/widget.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:id="@+id/root"
-              android:layout_width="match_parent"
-              android:layout_height="match_parent"
-              android:background="@drawable/widget_bg"
-              android:orientation="horizontal"
-              android:padding="12dp">
-
-              <LinearLayout
-                  android:layout_width="0dp"
-                  android:layout_height="match_parent"
-                  android:layout_weight="1.2"
-                  android:orientation="vertical">
-
-                  <TextView
-                      android:layout_width="wrap_content"
-                      android:layout_height="wrap_content"
-                      android:letterSpacing="0.08"
-                      android:text="СЛЕДУЮЩИЙ УРОК"
-                      android:textColor="#CCFFEBC8"
-                      android:textSize="9sp"
-                      android:textStyle="bold" />
-
-                  <LinearLayout
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="4dp"
-                      android:gravity="center_vertical"
-                      android:orientation="horizontal">
-
-                      <TextView
-                          android:id="@+id/emoji"
-                          android:layout_width="34dp"
-                          android:layout_height="34dp"
-                          android:background="@drawable/tile_bg"
-                          android:gravity="center"
-                          android:text="📐"
-                          android:textSize="18sp" />
-
-                      <LinearLayout
-                          android:layout_width="0dp"
-                          android:layout_height="wrap_content"
-                          android:layout_marginStart="8dp"
-                          android:layout_weight="1"
-                          android:orientation="vertical">
-
-                          <TextView
-                              android:id="@+id/name"
-                              android:layout_width="match_parent"
-                              android:layout_height="wrap_content"
-                              android:ellipsize="end"
-                              android:maxLines="1"
-                              android:text="Алгебра"
-                              android:textColor="#FFFFFF"
-                              android:textSize="14sp"
-                              android:textStyle="bold" />
-
-                          <TextView
-                              android:id="@+id/room"
-                              android:layout_width="wrap_content"
-                              android:layout_height="wrap_content"
-                              android:layout_marginTop="2dp"
-                              android:background="@drawable/pill_bg"
-                              android:paddingBottom="1dp"
-                              android:paddingEnd="6dp"
-                              android:paddingStart="6dp"
-                              android:paddingTop="1dp"
-                              android:text="каб. 401"
-                              android:textColor="#FFFFFF"
-                              android:textSize="10sp"
-                              android:textStyle="bold" />
-                      </LinearLayout>
-                  </LinearLayout>
-
-                  <FrameLayout
-                      android:layout_width="match_parent"
-                      android:layout_height="0dp"
-                      android:layout_weight="1" />
-
-                  <TextView
-                      android:id="@+id/time"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:autoSizeMaxTextSize="22sp"
-                      android:autoSizeMinTextSize="12sp"
-                      android:autoSizeStepGranularity="1sp"
-                      android:autoSizeTextType="uniform"
-                      android:maxLines="1"
-                      android:text="08:45 – 09:25"
-                      android:textColor="#FFFFFF"
-                      android:textStyle="bold" />
-
-                  <TextView
-                      android:id="@+id/sub"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:ellipsize="end"
-                      android:maxLines="1"
-                      android:text="через 14 мин"
-                      android:textColor="#FFDC94"
-                      android:textSize="12sp"
-                      android:textStyle="bold" />
-
-                  <LinearLayout
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:layout_marginTop="6dp"
-                      android:gravity="center_vertical"
-                      android:orientation="horizontal">
-                      <ImageView android:id="@+id/d0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d6" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                      <ImageView android:id="@+id/d7" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:src="@drawable/dot_idle" />
-                  </LinearLayout>
-              </LinearLayout>
-
-              <LinearLayout
-                  android:layout_width="0dp"
-                  android:layout_height="match_parent"
-                  android:layout_marginStart="10dp"
-                  android:layout_weight="1"
-                  android:background="@drawable/panel_bg"
-                  android:orientation="vertical"
-                  android:padding="8dp">
-
-                  <TextView
-                      android:layout_width="wrap_content"
-                      android:layout_height="wrap_content"
-                      android:letterSpacing="0.08"
-                      android:text="● СЕЙЧАС"
-                      android:textColor="#CCFFEBC8"
-                      android:textSize="9sp"
-                      android:textStyle="bold" />
-                  <TextView
-                      android:id="@+id/cur_name"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:ellipsize="end"
-                      android:maxLines="1"
-                      android:text="🌍 География"
-                      android:textColor="#FFFFFF"
-                      android:textSize="12sp"
-                      android:textStyle="bold" />
-                  <TextView
-                      android:id="@+id/cur_sub"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:ellipsize="end"
-                      android:maxLines="1"
-                      android:text="до 08:40 · каб. 512"
-                      android:textColor="#BFFFF0D7"
-                      android:textSize="10sp"
-                      android:textStyle="normal" />
-                  <TextView
-                      android:layout_width="wrap_content"
-                      android:layout_height="wrap_content"
-                      android:letterSpacing="0.08"
-                      android:text="ДАЛЬШЕ"
-                      android:textColor="#CCFFEBC8"
-                      android:textSize="9sp"
-                      android:textStyle="bold"
-                      android:layout_marginTop="8dp" />
-                  <TextView
-                      android:id="@+id/aft_name"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:ellipsize="end"
-                      android:maxLines="1"
-                      android:text="📐 Алгебра"
-                      android:textColor="#FFFFFF"
-                      android:textSize="12sp"
-                      android:textStyle="bold" />
-                  <TextView
-                      android:id="@+id/aft_sub"
-                      android:layout_width="match_parent"
-                      android:layout_height="wrap_content"
-                      android:ellipsize="end"
-                      android:maxLines="1"
-                      android:text="08:45 · каб. 401"
-                      android:textColor="#BFFFF0D7"
-                      android:textSize="10sp"
-                      android:textStyle="normal" />
-              </LinearLayout>
-          </LinearLayout>
-          __EOF__
-          cat > app/src/main/res/mipmap-anydpi/ic_launcher.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_bg" />
-              <foreground android:drawable="@drawable/ic_fg" />
-          </adaptive-icon>
-          __EOF__
-          cat > app/src/main/res/xml/widget_info.xml <<'__EOF__'
-          <?xml version="1.0" encoding="utf-8"?>
-          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-              android:initialLayout="@layout/widget"
-              android:minHeight="110dp"
-              android:minWidth="250dp"
-              android:resizeMode="horizontal|vertical"
-              android:targetCellHeight="2"
-              android:targetCellWidth="4"
-              android:updatePeriodMillis="1800000"
-              android:widgetCategory="home_screen" />
-          __EOF__
-      - name: Файлы проекта (страница)
-        run: |
-          mkdir -p proj
-          cd proj
-          mkdir -p app/src/main/assets
-          cat > app/src/main/assets/schedule.html <<'__EOF__'
-          <!doctype html>
-          <html lang="ru" data-theme="dark">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-          <title>Расписание 11Ж · 1 смена</title>
-          <style>
-          *{box-sizing:border-box;margin:0}
-          :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f5efe6;--fg:#2b1d0f;--mut:#7b6a57;--ln:#e3d8c8;--row:#fffaf2;--acc:#9a6224;--on:#fff}
-          @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000;--fg:#f4ead8;--mut:#a89880;--ln:#2a2118;--row:#120e09;--acc:#f0cf86;--on:#1a1208}}
-          :root[data-theme="dark"]{--bg:#000;--fg:#f4ead8;--mut:#a89880;--ln:#2a2118;--row:#120e09;--acc:#f0cf86;--on:#1a1208}
-          html{scroll-padding-top:env(safe-area-inset-top,0px)}
-          body{background:var(--bg);color:var(--fg);font:500 16px/1.4 Manrope,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-          main{max-width:560px;margin:0 auto;padding:18px 16px 32px}
-          h1{font-size:20px;font-weight:800}
-          #today{color:var(--mut);font-size:14px;margin:2px 0 14px}
-          .wrap{container-type:inline-size}
-          .w{display:grid;grid-template-columns:1.18fr 1fr;gap:4.5cqw;padding:5.6cqw;border-radius:7cqw;aspect-ratio:2.12/1;color:#fff;background:radial-gradient(120% 90% at 0% 0%,#c08a43 0%,rgba(192,138,67,0) 60%),linear-gradient(135deg,#a8722f,#7a4d1f 60%,#63401c);box-shadow:inset 0 0 0 .35cqw rgba(255,226,165,.38),0 3cqw 8cqw rgba(0,0,0,.3)}
-          .l{display:flex;flex-direction:column;min-width:0}
-          .lab{font-size:2.9cqw;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:rgba(255,236,200,.8)}
-          .n{display:flex;align-items:center;gap:3cqw;margin-top:2.2cqw}
-          .tile{display:grid;place-items:center;flex:none;width:12.5cqw;height:12.5cqw;border-radius:3.4cqw;background:rgba(255,255,255,.2);font-size:7cqw}
-          .nm{font-size:4.2cqw;font-weight:800;line-height:1.15}
-          .pill{display:inline-block;margin-top:1.2cqw;padding:.7cqw 2.6cqw;border-radius:2cqw;background:rgba(0,0,0,.22);font-size:2.6cqw;font-weight:700}
-          .tm{margin-top:auto;font-size:6.4cqw;font-weight:800;letter-spacing:-.02em;white-space:nowrap;line-height:1}
-          .sub{font-size:3.7cqw;font-weight:700;color:#ffdc94;margin-top:1.2cqw}
-          .dots{display:flex;gap:1.9cqw;align-items:center;margin-top:3cqw;height:2.4cqw}
-          .dots i{width:2.4cqw;height:2.4cqw;border-radius:2cqw;background:rgba(255,255,255,.4)}
-          .dots i.d{background:#fff}
-          .dots i.a{width:7cqw;background:#f7d890}
-          .r{display:flex;flex-direction:column;gap:1cqw;min-width:0;padding:4cqw 3.6cqw;border-radius:4.6cqw;background:rgba(255,255,255,.17)}
-          .r .lab i{display:inline-block;width:2.3cqw;height:2.3cqw;border-radius:50%;background:#ffd88a;margin-right:1.6cqw}
-          .r .lab+.it+.lab{margin-top:2.6cqw}
-          .it b{display:block;font-size:3.7cqw;font-weight:800;line-height:1.2;text-wrap:balance}
-          .it small{display:block;font-size:2.8cqw;font-weight:600;color:rgba(255,240,215,.78)}
-          nav{display:flex;gap:8px;margin:22px 0 10px}
-          button{flex:1;padding:10px 0;border-radius:12px;border:1px solid var(--ln);background:var(--row);color:var(--fg);font:700 14px Manrope,system-ui,sans-serif}
-          button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--on)}
-          ol{list-style:none;padding:0;display:grid;gap:8px}
-          li{display:grid;grid-template-columns:6.6em 1fr auto;gap:10px;align-items:center;padding:11px 12px;border-radius:14px;background:var(--row);border:1px solid var(--ln)}
-          li.now{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
-          time{font-size:13px;font-weight:700;color:var(--mut);white-space:nowrap}
-          li b{display:block;font-size:15px;font-weight:800}
-          li small{color:var(--mut);font-size:12px}
-          li span{font-size:13px;font-weight:700;color:var(--acc);text-align:right}
-          .note{margin-top:16px;font-size:12px;color:var(--mut)}
-          </style>
-          </head>
-          <body>
-          <main>
-          <h1>11Ж · 1 смена</h1>
-          <p id="today"></p>
-          <div class="wrap"><section class="w" aria-live="polite">
-           <div class="l">
-            <div class="lab">Следующий урок</div>
-            <div class="n"><span class="tile" id="e"></span><div><div class="nm" id="nm"></div><span class="pill" id="rm"></span></div></div>
-            <div class="tm" id="tm"></div>
-            <div class="sub" id="sub"></div>
-            <div class="dots" id="dots"></div>
-           </div>
-           <div class="r">
-            <div class="lab"><i></i>Сейчас</div>
-            <div class="it"><b id="cn"></b><small id="cs"></small></div>
-            <div class="lab">Дальше</div>
-            <div class="it"><b id="an"></b><small id="as"></small></div>
-           </div>
-          </section></div>
-          <nav id="tabs"></nav>
-          <ol id="list"></ol>
-          <p class="note">Звонки 1 смены: уроки по 40 минут, в понедельник классный час в 08:00. Кабинеты и учителя взяты из расписания класса.</p>
-          </main>
-          <script>
-          const S={ch:['Классный час','🔔'],eng:['Иностранный язык','🗣️'],alg:['Алгебра','📐'],geom:['Геометрия','📏'],kaz:['Казахский язык и лит.','🇰🇿'],nvp:['НВП','🪖'],phys:['Физика','⚛️'],pe:['Физкультура','🏀'],inf:['Информатика и ИИ','💻'],wh:['Всемирная история','🏛️'],hk:['История Казахстана','🏛️'],geo:['География','🌍'],law:['Основы права','⚖️'],rlit:['Русская литература','📚'],rus:['Русский язык','✍️']};
-          const T1=['08:00-08:20','08:25-09:05','09:15-09:55','10:05-10:45','10:50-11:30','11:35-12:15','12:20-13:00','13:05-13:45'];
-          const T2=['08:00-08:40','08:45-09:25','09:35-10:15','10:25-11:05','11:10-11:50','11:55-12:35','12:40-13:20'];
-          const D={
-          1:[['ch','401',''],['eng','302/507','Адильханова БО, Мавлимжанова ГК'],['alg','401','Амангельді СС'],['kaz','418/515','Донбаева ЖЕ, Оразбаева НК'],['nvp','422','Сәкен АЖ'],['phys','502','Умралина МД'],['pe','спортзал','Ажмуратов НБ']],
-          2:[['kaz','418/515','Донбаева ЖЕ, Оразбаева НК'],['inf','408/416','Толепергенова ДД, Мурсәлім БО'],['eng','509','Адильханова БО'],['phys','512','Умралина МД'],['wh','510','Акболатова АС'],['geom','401','Амангельді СС']],
-          3:[['geo','512','Даулетжан КК'],['phys','422','Умралина МД'],['eng','515/307','Адильханова БО, Мавлимжанова ГК'],['kaz','418/515','Донбаева ЖЕ, Оразбаева НК'],['alg','401','Амангельді СС']],
-          4:[['hk','311','Акболатова АС'],['inf','408/416','Толепергенова ДД, Мурсәлім БО'],['law','509','Ешенгалиев АТ'],['geo','512','Даулетжан КК'],['rlit','322','Бурумбаева ЛР'],['geom','401','Амангельді СС'],['alg','401','Амангельді СС']],
-          5:[['rlit','312','Бурумбаева ЛР'],['geo','512','Даулетжан КК'],['alg','401','Амангельді СС'],['rus','421','Бурумбаева ЛР'],['pe','спортзал','Ажмуратов НБ']]};
-          const ON=['в воскресенье','в понедельник','во вторник','в среду','в четверг','в пятницу','в субботу'];
-          const AB=['Вс','Пн','Вт','Ср','Чт','Пт','Сб'];
-          const $=id=>document.getElementById(id);
-          const pad=v=>String(v).padStart(2,'0');
-          const mm=s=>{const a=s.split(':');return +a[0]*60+ +a[1]};
-          const fm=v=>pad(Math.floor(v/60))+':'+pad(v%60);
-          const room=r=>/^\d/.test(r)?'каб. '+r:r;
-          const lessons=d=>D[d].map((x,i)=>{const t=(d===1?T1:T2)[i].split('-');return{k:x[0],r:x[1],t:x[2],s:mm(t[0]),e:mm(t[1])}});
-          let sel=null;
-          $('tabs').innerHTML=[1,2,3,4,5].map(d=>'<button data-d="'+d+'">'+AB[d]+'</button>').join('');
-          $('tabs').onclick=e=>{const b=e.target.closest('button');if(b){sel=+b.dataset.d;render()}};
-          function render(){
-           const n=new Date(),day=n.getDay(),m=n.getHours()*60+n.getMinutes()+n.getSeconds()/60,sch=day>0&&day<6;
-           const L=sch?lessons(day):[];
-           const cur=L.find(x=>m>=x.s&&m<x.e)||null;
-           let next=L.find(x=>x.s>m)||null,after=null,DL=L,same=true,sub='';
-           if(next){after=L[L.indexOf(next)+1]||null}
-           else{same=false;let off=1;while(![1,2,3,4,5].includes((day+off)%7))off++;const nd=(day+off)%7;DL=lessons(nd);next=DL[0];after=DL[1]||null;sub=off===1?'завтра':ON[nd]}
-           if(same){const w=Math.ceil(next.s-m);sub='через '+(w>=60?Math.floor(w/60)+' ч '+pad(w%60)+' мин':w+' мин')}
-           const t=n.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});
-           $('today').textContent=t.charAt(0).toUpperCase()+t.slice(1);
-           $('e').textContent=S[next.k][1];$('nm').textContent=S[next.k][0];$('rm').textContent=room(next.r);
-           $('tm').textContent=fm(next.s)+' – '+fm(next.e);$('sub').textContent=sub;
-           let c;
-           if(cur)c=[S[cur.k][1]+' '+S[cur.k][0],'до '+fm(cur.e)+' · '+room(cur.r)];
-           else if(same&&m>=L[0].s)c=['☕ Перемена','до '+fm(next.s)];
-           else if(same)c=['⏳ Уроки ещё не начались','начало в '+fm(L[0].s)];
-           else c=[sch?'✅ Уроки закончились':'🏖️ Выходной',''];
-           $('cn').textContent=c[0];$('cs').textContent=c[1];
-           const a=after?[S[after.k][1]+' '+S[after.k][0],fm(after.s)+' · '+room(after.r)]:['🎉 Это последний урок',''];
-           $('an').textContent=a[0];$('as').textContent=a[1];
-           $('dots').innerHTML=DL.map(x=>'<i class="'+(same?(x.e<=m?'d':x===(cur||next)?'a':''):(x===next?'a':''))+'"></i>').join('');
-           const view=sel||(sch?day:1);
-           [...$('tabs').children].forEach(b=>b.setAttribute('aria-pressed',+b.dataset.d===view));
-           $('list').innerHTML=lessons(view).map(x=>{const s=S[x.k];return '<li'+(view===day&&cur&&cur.s===x.s?' class="now"':'')+'><time>'+fm(x.s)+'–'+fm(x.e)+'</time><div><b>'+s[1]+' '+s[0]+'</b>'+(x.t?'<small>'+x.t+'</small>':'')+'</div><span>'+room(x.r)+'</span></li>'}).join('');
-          }
-          render();setInterval(render,15000);document.addEventListener('visibilitychange',render);
-          </script>
-          </body>
-          </html>
-          __EOF__
-      - name: Собрать APK
-        working-directory: proj
-        run: gradle assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
-        with:
-          name: raspisanie-apk
-          path: proj/app/build/outputs/apk/debug/app-debug.apk
-      - name: Выложить в Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp proj/app/build/outputs/apk/debug/app-debug.apk raspisanie.apk
-          gh release create "v${{ github.run_number }}" raspisanie.apk --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Расписание, сборка ${{ github.run_number }}" --notes "APK приложения с виджетом расписания"
-concurrency: 
